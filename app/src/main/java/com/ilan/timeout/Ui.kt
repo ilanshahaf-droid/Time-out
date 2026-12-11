@@ -44,6 +44,9 @@ val DAY = listOf("א", "ב", "ג", "ד", "ה", "ו", "ש")
 
 fun fmtMin(m: Int) = "%02d:%02d".format((m / 60) % 24, m % 60)
 
+/** Time range kept left-to-right inside Hebrew text, so 23:00–07:00 does not flip. */
+fun range(a: Int, b: Int) = "\u2066" + fmtMin(a) + "–" + fmtMin(b) + "\u2069"
+
 fun dayLabel(t: Long): String {
     val now = System.currentTimeMillis()
     return when (t) {
@@ -62,7 +65,7 @@ fun daysText(d: Set<Int>): String = when {
 
 fun modeLines(m: Mode): List<String> {
     val l = ArrayList<String>()
-    if (m.windows.isNotEmpty()) l.add("⏰ " + m.windows.joinToString(" · ") { daysText(it.days) + " " + fmtMin(it.start) + "–" + fmtMin(it.end) })
+    if (m.windows.isNotEmpty()) l.add("⏰ " + m.windows.joinToString(" · ") { daysText(it.days) + " " + range(it.start, it.end) })
     if (m.useCalendar) l.add("📅 " + if (m.keywords.isEmpty()) "כל אירוע ביומן" else "אירועים עם: " + m.keywords.joinToString(", "))
     if (m.windows.isEmpty() && !m.useCalendar) l.add("▶ רק הפעלה ידנית")
     val calls = when (m.calls) { Calls.LIST_ONLY -> "רק הרשימה"; Calls.CONTACTS -> "אנשי קשר"; else -> "כולם" }
