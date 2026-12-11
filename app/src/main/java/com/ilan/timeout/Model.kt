@@ -1,0 +1,177 @@
+package com.ilan.timeout
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A weekly time window. days: 1=Sunday..7=Saturday (day the window starts). Minutes from midnight.
+ *  If end <= start the window runs past midnight into the next day. */
+data class Window(val days: Set<Int>, val start: Int, val end: Int)
+
+data class Person(val name: String, val number: String)
+
+object Calls {
+    const val LIST_ONLY = 0   // only "always pass" people + this mode's people
+    const val CONTACTS = 1    // anyone saved in contacts
+    const val EVERYONE = 2
+}
+
+data class Mode(
+    val id: String,
+    val name: String,
+    val emoji: String,
+    val enabled: Boolean = true,
+    val priority: Int = 2,                 // higher wins when two modes overlap
+    val windows: List<Window> = emptyList(),
+    val useCalendar: Boolean = false,
+    val calendarIds: Set<Long> = emptySet(), // empty = all calendars
+    val keywords: List<String> = emptyList(), // empty = every event
+    val busyOnly: Boolean = true,
+    val maxMinutes: Int = 0,               // 0 = no cap
+    val endOnAlarm: Boolean = false,
+    val calls: Int = Calls.LIST_ONLY,
+    val repeatCallers: Boolean = true,
+    val people: List<Person> = emptyList(),
+    val apps: Set<String> = emptySet(),
+    val passWords: List<String> = emptyList(),
+    val hideVisual: Boolean = false,
+    val summary: Boolean = true,
+    val quickMinutes: Int = 60,
+    val allowMedia: Boolean = true,
+)
+
+data class Held(val key: String, val pkg: String, val title: String, val text: String, val time: Long)
+
+object Store {
+    /** Bumped on every change so Compose screens re-read. */
+    var ver by mutableIntStateOf(0)
+    fun bump() { ver++ }
+
+    private fun p(c: Context): SharedPreferences = c.getSharedPreferences("timeout", Context.MODE_PRIVATE)
+    fun prefs(c: Context) = p(c)
+
+    // ---------- modes ----------
+    fun modes(c: Context): List<Mode> {
+        val s = p(c).getString("modes", null) ?: return defaults().also { saveModes(c, it) }
+        return try {
+            val a = JSONArray(s); (0 until a.length()).map { modeFrom(a.getJSONObject(it)) }
+        } catch (_: Throwable) { defaults() }
+    }
+
+    fun mode(c: Context, id: String?): Mode? = if (id == null) null else modes(c).firstOrNull { it.id == id }
+
+    fun saveModes(c: Context, list: List<Mode>) {
+        val a = JSONArray(); list.forEach { a.put(modeTo(it)) }
+        p(c).edit().putString("modes", a.toString()).apply(); bump()
+    }
+
+    fun upsert(c: Context, m: Mode) {
+        val l = modes(c).toMutableList()
+        val i = l.indexOfFirst { it.id == m.id }
+        if (i >= 0) l[i] = m else l.add(m)
+        saveModes(c, l)
+    }
+
+    fun delete(c: Context, id: String) = saveModes(c, modes(c).filter { it.id != id })
+
+    private fun defaults(): List<Mode> {
+        val all = (1..7).toSet()
+        return listOf(
+            Mode("sleep", "שינה", "🌙", priority = 3,
+                windows = listOf(Window(all, 23 * 60, 7 * 60)),
+                endOnAlarm = true, calls = Calls.LIST_ONLY, repeatCallers = true,
+                hideVisual = true, quickMinutes = 480, allowMedia = false),
+            Mode("work", "עבודה", "💼", priority = 1,
+                windows = listOf(
+                    Window(setOf(2), 16 * 60, 19 * 60),
+                    Window(setOf(4), 9 * 60, 18 * 60),
+                    Window(setOf(5), 9 * 60, 14 * 60)),
+                calls = Calls.CONTACTS, repeatCallers = true, hideVisual = false, quickMinutes = 240),
+            Mode("meet", "פגישות", "👥", priority = 2,
+                useCalendar = true, keywords = listOf("פגישה", "ישיבה", "ועדה", "הדרכה"),
+                calls = Calls.LIST_ONLY, repeatCallers = true, hideVisual = false, quickMinutes = 60),
+            Mode("therapy", "טיפולים", "🧠", priority = 4,
+                useCalendar = true, keywords = listOf("טיפול"),
+                calls = Calls.LIST_ONLY, repeatCallers = false, hideVisual = true, quickMinutes = 50),
+        )
+    }
+
+    private fun modeTo(m: Mode) = JSONObject().apply {
+        put("id", m.id); put("name", m.name); put("emoji", m.emoji); put("enabled", m.enabled)
+        put("priority", m.priority)
+        put("windows", JSONArray().apply {
+            m.windows.forEach { w -> put(JSONObject().put("d", JSONArray(w.days.sorted())).put("s", w.start).put("e", w.end)) }
+        })
+        put("useCal", m.useCalendar); put("cals", JSONArray(m.calendarIds.toList()))
+        put("kw", JSONArray(m.keywords)); put("busy", m.busyOnly)
+        put("max", m.maxMinutes); put("alarm", m.endOnAlarm)
+        put("calls", m.calls); put("repeat", m.repeatCallers)
+        put("people", peopleTo(m.people)); put("apps", JSONArray(m.apps.toList()))
+        put("pw", JSONArray(m.passWords)); put("hide", m.hideVisual); put("sum", m.summary)
+        put("quick", m.quickMinutes); put("media", m.allowMedia)
+    }
+
+    private fun modeFrom(o: JSONObject): Mode {
+        val wa = o.optJSONArray("windows") ?: JSONArray()
+        val windows = (0 until wa.length()).map { i ->
+            val w = wa.getJSONObject(i); val d = w.getJSONArray("d")
+            Window((0 until d.length()).map { d.getInt(it) }.toSet(), w.getInt("s"), w.getInt("e"))
+        }
+        return Mode(
+            id = o.getString("id"), name = o.optString("name"), emoji = o.optString("emoji", "⏸"),
+            enabled = o.optBoolean("enabled", true), priority = o.optInt("priority", 2),
+            windows = windows, useCalendar = o.optBoolean("useCal"),
+            calendarIds = longs(o.optJSONArray("cals")).toSet(), keywords = strs(o.optJSONArray("kw")),
+            busyOnly = o.optBoolean("busy", true), maxMinutes = o.optInt("max"),
+            endOnAlarm = o.optBoolean("alarm"), calls = o.optInt("calls"),
+            repeatCallers = o.optBoolean("repeat", true), people = peopleFrom(o.optJSONArray("people")),
+            apps = strs(o.optJSONArray("apps")).toSet(), passWords = strs(o.optJSONArray("pw")),
+            hideVisual = o.optBoolean("hide"), summary = o.optBoolean("sum", true),
+            quickMinutes = o.optInt("quick", 60), allowMedia = o.optBoolean("media", true),
+        )
+    }
+
+    private fun strs(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
+    private fun longs(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { a.getLong(it) }
+    private fun peopleTo(l: List<Person>) = JSONArray().apply { l.forEach { put(JSONObject().put("n", it.name).put("p", it.number)) } }
+    private fun peopleFrom(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map {
+        val o = a.getJSONObject(it); Person(o.optString("n"), o.optString("p"))
+    }
+
+    // ---------- people who always pass ----------
+    fun always(c: Context): List<Person> = try {
+        peopleFrom(JSONArray(p(c).getString("always", "[]")))
+    } catch (_: Throwable) { emptyList() }
+
+    fun saveAlways(c: Context, l: List<Person>) { p(c).edit().putString("always", peopleTo(l).toString()).apply(); bump() }
+
+    fun quickMode(c: Context): String = p(c).getString("quickMode", "therapy") ?: "therapy"
+    fun setQuickMode(c: Context, id: String) { p(c).edit().putString("quickMode", id).apply(); bump() }
+
+    // ---------- held notifications ----------
+    fun held(c: Context): List<Held> = try {
+        val a = JSONArray(p(c).getString("held", "[]"))
+        (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Held(o.optString("k"), o.optString("p"), o.optString("t"), o.optString("x"), o.optLong("w"))
+        }
+    } catch (_: Throwable) { emptyList() }
+
+    fun addHeld(c: Context, h: Held) {
+        val l = held(c).filter { it.key != h.key }.toMutableList()
+        l.add(0, h)
+        saveHeld(c, l.take(200))
+    }
+
+    fun saveHeld(c: Context, l: List<Held>) {
+        val a = JSONArray()
+        l.forEach { a.put(JSONObject().put("k", it.key).put("p", it.pkg).put("t", it.title).put("x", it.text).put("w", it.time)) }
+        p(c).edit().putString("held", a.toString()).apply(); bump()
+    }
+
+    fun newId() = "m" + System.currentTimeMillis().toString(36)
+}
