@@ -61,8 +61,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33)
             l.add(Perm("post", "הצגת התראות", "להתראת 'פעיל עד…' ולסיכום בסוף", has(Manifest.permission.POST_NOTIFICATIONS), true))
         l.add(Perm("cal", "קריאת היומן", "כדי להפעיל מצבים לפי פגישות וטיפולים ביומן", has(Manifest.permission.READ_CALENDAR), false))
-        l.add(Perm("phone", "זיהוי שיחות נכנסות", "כדי לצלצל כשהילדים מתקשרים",
-            has(Manifest.permission.READ_PHONE_STATE) && has(Manifest.permission.READ_CALL_LOG), false))
+        l.add(Perm("phone", "זיהוי שיחות נכנסות", "כדי לצלצל רק למי שמותר לו לעבור",
+            has(Manifest.permission.READ_PHONE_STATE) && has(Manifest.permission.READ_CALL_LOG) && has(Manifest.permission.READ_CONTACTS), false))
         l.add(Perm("battery", "פעולה ללא הגבלת סוללה", "כדי שסמסונג לא תעצור את האפליקציה ברקע",
             pm.isIgnoringBatteryOptimizations(packageName), false))
         return l
@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
                 }
                 "post" -> askRuntime.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                 "cal" -> askRuntime.launch(arrayOf(Manifest.permission.READ_CALENDAR))
-                "phone" -> askRuntime.launch(arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG))
+                "phone" -> askRuntime.launch(arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS))
                 "battery" -> startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             }
         } catch (_: Throwable) {

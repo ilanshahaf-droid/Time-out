@@ -180,6 +180,30 @@ object Allow {
         val d = digits(number); if (d.length < 7) return null
         return people(c, m).firstOrNull { digits(it.number) == d }
     }
+
+    fun isContact(c: Context, number: String): Boolean = try {
+        val uri = android.net.Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(number))
+        c.contentResolver.query(uri, arrayOf(android.provider.ContactsContract.PhoneLookup._ID), null, null, null)?.use { it.count > 0 } ?: false
+    } catch (_: Throwable) { false }
+
+    /** Decides whether an incoming call should ring. prevCall = when this number last called (0 = never). */
+    fun callRings(c: Context, m: Mode, number: String, now: Long, prevCall: Long): Boolean {
+        fun again(min: Int) = prevCall > 0 && now - prevCall <= min * MIN
+        return if (personByNumber(c, m, number) != null) when (m.vipCalls) {
+            Calls.ALWAYS -> true
+            Calls.SECOND -> again(m.vipCallMin)
+            else -> false
+        } else when (m.otherCalls) {
+            Calls.CONTACTS -> isContact(c, number)
+            Calls.SECOND -> again(m.otherCallMin)
+            else -> false // EVERYONE is handled by the system itself
+        }
+    }
+
+    fun urgentWord(m: Mode, title: String, text: String): String? {
+        val hay = "$title\n$text"
+        return m.passWords.map { it.trim() }.firstOrNull { it.isNotEmpty() && hay.contains(it, ignoreCase = true) }
+    }
 }
 
 class CallReceiver : BroadcastReceiver() {
@@ -188,12 +212,17 @@ class CallReceiver : BroadcastReceiver() {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 @Suppress("DEPRECATION")
                 val num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: return
+                val d = digits(num); if (d.isEmpty()) return
                 val p = Store.prefs(c)
+                val now = System.currentTimeMillis()
+                val prev = p.getLong("call_$d", 0)
+                if (now - prev < 30_000) return // same call reported twice
+                p.edit().putLong("call_$d", now).apply()
                 val m = Store.mode(c, p.getString("sessMode", null)) ?: return
                 val nm = c.getSystemService(NotificationManager::class.java)
                 if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) return
-                if (m.calls != Calls.LIST_ONLY) return // the system already lets these calls ring
-                if (Allow.personByNumber(c, m, num) != null) Ring.play(c.applicationContext)
+                if (m.otherCalls == Calls.EVERYONE) return // the system already lets every call ring
+                if (Allow.callRings(c, m, num, now, prev)) Ring.play(c.applicationContext)
             }
             else -> Ring.stop(c.applicationContext)
         }
@@ -253,13 +282,18 @@ class Listener : NotificationListenerService() {
             list?.forEach { p -> p.uri?.let { if (it.startsWith("tel:")) tels.add(digits(it)) } }
         } catch (_: Throwable) {}
         val titleDigits = digits(title)
-        people.firstOrNull { p ->
+        val word = Allow.urgentWord(m, title, text)
+        val person = people.firstOrNull { p ->
             (p.name.trim().length >= 2 && title.contains(p.name.trim(), ignoreCase = true)) ||
                 digits(p.number).let { d -> d.length >= 7 && (d in tels || d == titleDigits) }
-        }?.let { return it.name }
+        }
+        if (person != null) return when (m.vipMsgs) {
+            Msgs.ALWAYS -> person.name
+            Msgs.WORDS -> word?.let { person.name + " · \"" + it + "\"" }
+            else -> null
+        }
         if (sbn.packageName in m.apps) return appLabel(c, sbn.packageName)
-        val hay = "$title\n$text"
-        m.passWords.map { it.trim() }.firstOrNull { it.isNotEmpty() && hay.contains(it, ignoreCase = true) }?.let { return "\"$it\"" }
+        if (m.otherMsgs != Msgs.NO && word != null) return "\"$word\""
         return null
     }
 }

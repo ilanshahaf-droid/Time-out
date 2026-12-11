@@ -21,6 +21,8 @@ data class Active(val mode: Mode, val start: Long, val end: Long, val source: St
     val manual get() = source == Engine.MANUAL
 }
 
+data class Next(val mode: Mode, val time: Long, val why: String)
+
 data class Ev(val title: String, val begin: Long, val end: Long, val calId: Long, val busy: Boolean)
 
 object Cal {
@@ -184,22 +186,22 @@ object Engine {
         ).firstOrNull()
 
     /** The next automatic start, for the home screen. */
-    fun upcoming(c: Context, now: Long = System.currentTimeMillis()): Pair<Mode, Long>? {
-        var best: Pair<Mode, Long>? = null
+    fun upcoming(c: Context, now: Long = System.currentTimeMillis()): Next? {
+        var best: Next? = null
         val sk = skips(c)
         val modes = Store.modes(c).filter { it.enabled }
         val events = if (modes.any { it.useCalendar }) Cal.events(c, now, 7 * 24 * 60 * MIN) else emptyList()
         for (m in modes) {
             val skipUntil = sk.optLong(m.id, 0)
-            val starts = ArrayList<Long>()
+            val starts = ArrayList<Next>()
             for (w in m.windows) for (d in 0..7) {
                 val s = dayStart(now, d) + w.start * MIN
-                if (dow(s) in w.days) starts.add(s)
+                if (dow(s) in w.days) starts.add(Next(m, s, BY_HOURS))
             }
-            if (m.useCalendar) for (e in events) if (Cal.matches(m, e)) starts.add(e.begin)
-            val first = starts.filter { it > now && it >= skipUntil }.minOrNull() ?: continue
+            if (m.useCalendar) for (e in events) if (Cal.matches(m, e)) starts.add(Next(m, e.begin, "לפי היומן: " + e.title))
+            val first = starts.filter { it.time > now && it.time >= skipUntil }.minByOrNull { it.time } ?: continue
             val b = best
-            if (b == null || first < b.second) best = m to first
+            if (b == null || first.time < b.time) best = first
         }
         return best
     }
@@ -262,13 +264,11 @@ object Engine {
     private fun setPolicy(c: Context, nm: NotificationManager, m: Mode) {
         var cats = Policy.PRIORITY_CATEGORY_ALARMS
         if (m.allowMedia) cats = cats or Policy.PRIORITY_CATEGORY_MEDIA
+        // Calls are let through by the app itself (rules per person, "second call within N minutes").
+        // Only "everyone" is left to the system.
         var senders = Policy.PRIORITY_SENDERS_STARRED
-        when (m.calls) {
-            Calls.CONTACTS -> { cats = cats or Policy.PRIORITY_CATEGORY_CALLS; senders = Policy.PRIORITY_SENDERS_CONTACTS }
-            Calls.EVERYONE -> { cats = cats or Policy.PRIORITY_CATEGORY_CALLS; senders = Policy.PRIORITY_SENDERS_ANY }
-        }
-        if (m.repeatCallers) cats = cats or Policy.PRIORITY_CATEGORY_REPEAT_CALLERS
-        val vis = if (m.hideVisual) (Policy.SUPPRESSED_EFFECT_FULL_SCREEN_INTENT or Policy.SUPPRESSED_EFFECT_LIGHTS or
+        if (m.otherCalls == Calls.EVERYONE) { cats = cats or Policy.PRIORITY_CATEGORY_CALLS; senders = Policy.PRIORITY_SENDERS_ANY }
+        val vis = if (m.hideVisual) (Policy.SUPPRESSED_EFFECT_LIGHTS or
                 Policy.SUPPRESSED_EFFECT_PEEK or Policy.SUPPRESSED_EFFECT_AMBIENT or Policy.SUPPRESSED_EFFECT_BADGE or
                 Policy.SUPPRESSED_EFFECT_STATUS_BAR) else 0
         val cur = nm.notificationPolicy

@@ -63,14 +63,49 @@ fun daysText(d: Set<Int>): String = when {
     else -> d.sorted().joinToString(",") { DAY[it - 1] + "׳" }
 }
 
+fun callRule(v: Int, min: Int, vip: Boolean) = when (v) {
+    Calls.ALWAYS -> if (vip) "תמיד" else "אנשי קשר"
+    Calls.EVERYONE -> "כולם"
+    Calls.SECOND -> "שיחה שנייה תוך $min דק'"
+    else -> "לא"
+}
+
+fun msgRule(v: Int, vip: Boolean) = when (v) {
+    Msgs.ALWAYS -> "תמיד"
+    Msgs.WORDS -> "רק עם מילה דחופה"
+    else -> if (vip) "לא" else "לא"
+}
+
 fun modeLines(m: Mode): List<String> {
     val l = ArrayList<String>()
-    if (m.windows.isNotEmpty()) l.add("⏰ " + m.windows.joinToString(" · ") { daysText(it.days) + " " + range(it.start, it.end) })
+    m.windows.forEach { l.add("⏰ " + daysText(it.days) + " " + range(it.start, it.end)) }
     if (m.useCalendar) l.add("📅 " + if (m.keywords.isEmpty()) "כל אירוע ביומן" else "אירועים עם: " + m.keywords.joinToString(", "))
     if (m.windows.isEmpty() && !m.useCalendar) l.add("▶ רק הפעלה ידנית")
-    val calls = when (m.calls) { Calls.LIST_ONLY -> "רק הרשימה"; Calls.CONTACTS -> "אנשי קשר"; else -> "כולם" }
-    l.add("📞 $calls" + (if (m.repeatCallers) " · שיחה חוזרת" else "") + if (m.hideVisual) " · 🙈 מוסתר" else " · 🔕 שקט")
+    l.add("👨‍👧 שיחה: " + callRule(m.vipCalls, m.vipCallMin, true) + " · הודעה: " + msgRule(m.vipMsgs, true))
+    l.add("👥 שיחה: " + callRule(m.otherCalls, m.otherCallMin, false) + " · הודעה: " +
+        (if (m.otherMsgs == Msgs.NO) "לא" else "רק עם מילה דחופה") + if (m.hideVisual) " · 🙈" else "")
     return l
+}
+
+@Composable
+fun ChipRow(options: List<Pair<Int, String>>, selected: Int, onPick: (Int) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        options.forEach { (v, t) -> FilterChip(selected = selected == v, onClick = { onPick(v) }, label = { Text(t) }) }
+    }
+}
+
+@Composable
+fun MinutesRow(value: Int, onPick: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("תוך ", fontSize = 13.sp, color = Muted)
+        listOf(2, 3, 5, 10, 15).forEach { o ->
+            Surface(shape = CircleShape, color = if (o == value) Brand else BrandSoft,
+                modifier = Modifier.padding(end = 6.dp).size(34.dp).clickable { onPick(o) }) {
+                Box(contentAlignment = Alignment.Center) { Text("$o", color = if (o == value) Color.White else Ink, fontSize = 13.sp) }
+            }
+        }
+        Text("דקות", fontSize = 13.sp, color = Muted)
+    }
 }
 
 @Composable
@@ -130,6 +165,8 @@ fun HomeScreen(a: MainActivity) {
     val next = remember(ver) { if (active == null) Engine.upcoming(a) else null }
     val missing = remember(ver) { a.perms().count { it.required && !it.ok } }
     val heldCount = remember(ver) { Store.held(a).size }
+    val nm = a.getSystemService(android.app.NotificationManager::class.java)
+    val foreignDnd = remember(ver) { !on && nm.currentInterruptionFilter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
     var quickFor by remember { mutableStateOf<Mode?>(null) }
 
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
@@ -150,6 +187,19 @@ fun HomeScreen(a: MainActivity) {
             }
         }
         item { StatusCard(a, active, on, next, heldCount) }
+        if (foreignDnd) item {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("⛔ 'נא לא להפריע' פועל עכשיו – אבל לא דרך פסק זמן", fontWeight = FontWeight.Bold, color = Ink, fontSize = 14.sp)
+                    Text("כנראה תזמון או מצב שהוגדר בהגדרות של סמסונג. כדי שלא יתנגשו, כבה את התזמונים שם ותן לפסק זמן לנהל את השקט.",
+                        color = Ink, fontSize = 13.sp)
+                    TextButton(onClick = {
+                        try { nm.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_ALL) } catch (_: Throwable) {}
+                        Store.bump()
+                    }, contentPadding = PaddingValues(0.dp)) { Text("כבה אותו עכשיו") }
+                }
+            }
+        }
         item { Text("הפעלה מהירה", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Ink) }
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,7 +231,7 @@ fun HomeScreen(a: MainActivity) {
 }
 
 @Composable
-fun StatusCard(a: MainActivity, active: Active?, on: Boolean, next: Pair<Mode, Long>?, held: Int) {
+fun StatusCard(a: MainActivity, active: Active?, on: Boolean, next: Next?, held: Int) {
     val isOn = active != null && on
     Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = if (isOn) Brand else Color.White)) {
@@ -202,8 +252,9 @@ fun StatusCard(a: MainActivity, active: Active?, on: Boolean, next: Pair<Mode, L
             } else {
                 Text("😌", fontSize = 40.sp)
                 Text("אין פסק זמן כרגע", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
-                Text(next?.let { "הבא: ${it.first.emoji} ${it.first.name} · ${dayLabel(it.second)} ב־${hhmm(it.second)}" }
+                Text(next?.let { "הבא: ${it.mode.emoji} ${it.mode.name} · ${dayLabel(it.time)} ב־${hhmm(it.time)}" }
                     ?: "אין הפעלה מתוכננת", color = Muted, fontSize = 14.sp)
+                if (next != null) Text(next.why, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (held > 0) TextButton(onClick = { a.screen = "missed" }, contentPadding = PaddingValues(0.dp)) {
                 Text("📥 $held התראות חיכו בשקט – לצפייה", color = if (isOn) Color.White else Brand, fontWeight = FontWeight.Medium)
@@ -322,6 +373,7 @@ fun EditScreen(a: MainActivity, id: String) {
                 }
                 OutlinedTextField(kwText, { kwText = it }, Modifier.fillMaxWidth(), label = { Text("רק אירועים שהשם שלהם כולל") },
                     supportingText = { Text("מופרד בפסיקים. ריק = כל אירוע") })
+                if (kwText.isBlank()) Text("⚠️ בלי מילים, כל אירוע ביומן יפעיל את המצב הזה", color = Warn, fontSize = 13.sp)
                 SwitchRow("רק אירועים שמסומנים 'עסוק'", m.busyOnly) { m = m.copy(busyOnly = it) }
             }
         }
@@ -337,17 +389,12 @@ fun EditScreen(a: MainActivity, id: String) {
             SwitchRow("להפסיק כשהשעון המעורר מצלצל", m.endOnAlarm, "מתאים לשינה – גם אם השעה המתוכננת עוד לא הגיעה") { m = m.copy(endOnAlarm = it) }
         }
 
-        Section("מי עובר את השקט") {
-            Text("תמיד עוברים: " + if (always.isEmpty()) "עוד לא הוגדר (בהגדרות)" else always.joinToString(", ") { it.name },
-                fontSize = 13.sp, color = Muted)
-            Text("שיחות טלפון:", fontSize = 14.sp, color = Ink)
-            listOf(Calls.LIST_ONLY to "רק מי שברשימות", Calls.CONTACTS to "כל אנשי הקשר", Calls.EVERYONE to "כולם").forEach { (v, t) ->
-                Row(Modifier.fillMaxWidth().clickable { m = m.copy(calls = v) }, verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = m.calls == v, onClick = { m = m.copy(calls = v) }); Text(t, color = Ink)
-                }
-            }
-            SwitchRow("מי שמתקשר פעמיים תוך 15 דקות", m.repeatCallers, "למקרה דחוף") { m = m.copy(repeatCallers = it) }
-
+        Section("👨‍👧 הילדים והאנשים שלי", "מי שב'תמיד עוברים' בהגדרות" + (if (always.isEmpty()) " (עוד לא הוגדרו)" else ": " + always.joinToString(", ") { it.name }) + ", ועוד מי שתוסיף כאן") {
+            Text("כשמתקשרים:", fontSize = 14.sp, color = Ink)
+            ChipRow(listOf(Calls.ALWAYS to "מצלצל תמיד", Calls.SECOND to "רק בשיחה שנייה", Calls.NO to "לא מצלצל"), m.vipCalls) { m = m.copy(vipCalls = it) }
+            if (m.vipCalls == Calls.SECOND) MinutesRow(m.vipCallMin) { m = m.copy(vipCallMin = it) }
+            Text("כששולחים הודעה:", fontSize = 14.sp, color = Ink)
+            ChipRow(listOf(Msgs.ALWAYS to "תמיד עם צליל", Msgs.WORDS to "רק עם מילה דחופה", Msgs.NO to "בשקט"), m.vipMsgs) { m = m.copy(vipMsgs = it) }
             Text("עוד אנשים במצב הזה:", fontSize = 14.sp, color = Ink)
             m.people.forEachIndexed { i, p ->
                 PersonRow(p) { m = m.copy(people = m.people.filterIndexed { j, _ -> j != i }) }
@@ -355,8 +402,15 @@ fun EditScreen(a: MainActivity, id: String) {
             TextButton(onClick = { a.chooseContact { p -> m = m.copy(people = m.people + p) } }) {
                 Icon(Icons.Filled.Add, null); Spacer(Modifier.width(4.dp)); Text("הוסף איש קשר")
             }
+        }
 
-            Text("אפליקציות שעוברות:", fontSize = 14.sp, color = Ink)
+        Section("👥 כל השאר") {
+            Text("כשמתקשרים:", fontSize = 14.sp, color = Ink)
+            ChipRow(listOf(Calls.NO to "לא מצלצל", Calls.SECOND to "רק בשיחה שנייה", Calls.CONTACTS to "אנשי קשר", Calls.EVERYONE to "כולם"), m.otherCalls) { m = m.copy(otherCalls = it) }
+            if (m.otherCalls == Calls.SECOND) MinutesRow(m.otherCallMin) { m = m.copy(otherCallMin = it) }
+            Text("כששולחים הודעה:", fontSize = 14.sp, color = Ink)
+            ChipRow(listOf(Msgs.WORDS to "רק עם מילה דחופה", Msgs.NO to "בשקט"), if (m.otherMsgs == Msgs.NO) Msgs.NO else Msgs.WORDS) { m = m.copy(otherMsgs = it) }
+            Text("אפליקציות שתמיד עוברות:", fontSize = 14.sp, color = Ink)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 m.apps.forEach { pkg ->
                     InputChip(selected = false, onClick = { m = m.copy(apps = m.apps - pkg) }, label = { Text(appLabel(a, pkg)) },
@@ -364,8 +418,11 @@ fun EditScreen(a: MainActivity, id: String) {
                 }
                 AssistChip(onClick = { appsOpen = true }, label = { Text("בחר אפליקציות") }, leadingIcon = { Icon(Icons.Filled.Add, null) })
             }
-            OutlinedTextField(pwText, { pwText = it }, Modifier.fillMaxWidth(), label = { Text("הודעות עם המילים") },
-                supportingText = { Text("למשל: דחוף, חירום. מופרד בפסיקים") })
+        }
+
+        Section("🚨 מילים דחופות", "הודעה שמכילה אחת מהן עוברת, לפי מה שבחרת למעלה") {
+            OutlinedTextField(pwText, { pwText = it }, Modifier.fillMaxWidth(), label = { Text("מילים") },
+                supportingText = { Text("מופרד בפסיקים, למשל: דחוף, חירום, תתקשר") })
         }
 
         Section("איך להשתיק") {

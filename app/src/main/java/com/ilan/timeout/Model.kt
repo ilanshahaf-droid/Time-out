@@ -14,10 +14,21 @@ data class Window(val days: Set<Int>, val start: Int, val end: Int)
 
 data class Person(val name: String, val number: String)
 
+/** Rules for calls. For "my people" (the kids + this mode's list): NO / ALWAYS / SECOND.
+ *  For everyone else: NO / CONTACTS / EVERYONE / SECOND. */
 object Calls {
-    const val LIST_ONLY = 0   // only "always pass" people + this mode's people
-    const val CONTACTS = 1    // anyone saved in contacts
+    const val NO = 0
+    const val ALWAYS = 1
+    const val CONTACTS = 1
     const val EVERYONE = 2
+    const val SECOND = 3      // only when the same number calls again within N minutes
+}
+
+/** Rules for messages: NO / ALWAYS / WORDS (only if the message contains one of the urgent words). */
+object Msgs {
+    const val NO = 0
+    const val ALWAYS = 1
+    const val WORDS = 2
 }
 
 data class Mode(
@@ -33,11 +44,15 @@ data class Mode(
     val busyOnly: Boolean = true,
     val maxMinutes: Int = 0,               // 0 = no cap
     val endOnAlarm: Boolean = false,
-    val calls: Int = Calls.LIST_ONLY,
-    val repeatCallers: Boolean = true,
+    val vipCalls: Int = Calls.ALWAYS,
+    val vipCallMin: Int = 5,
+    val vipMsgs: Int = Msgs.ALWAYS,
+    val otherCalls: Int = Calls.NO,
+    val otherCallMin: Int = 5,
+    val otherMsgs: Int = Msgs.WORDS,
     val people: List<Person> = emptyList(),
     val apps: Set<String> = emptySet(),
-    val passWords: List<String> = emptyList(),
+    val passWords: List<String> = listOf("דחוף", "חירום"),
     val hideVisual: Boolean = false,
     val summary: Boolean = true,
     val quickMinutes: Int = 60,
@@ -83,20 +98,23 @@ object Store {
         return listOf(
             Mode("sleep", "שינה", "🌙", priority = 3,
                 windows = listOf(Window(all, 23 * 60, 7 * 60)),
-                endOnAlarm = true, calls = Calls.LIST_ONLY, repeatCallers = true,
+                endOnAlarm = true, vipCalls = Calls.SECOND, vipMsgs = Msgs.WORDS, otherCalls = Calls.SECOND, otherMsgs = Msgs.NO,
                 hideVisual = true, quickMinutes = 480, allowMedia = false),
             Mode("work", "עבודה", "💼", priority = 1,
                 windows = listOf(
                     Window(setOf(2), 16 * 60, 19 * 60),
                     Window(setOf(4), 9 * 60, 18 * 60),
                     Window(setOf(5), 9 * 60, 14 * 60)),
-                calls = Calls.CONTACTS, repeatCallers = true, hideVisual = false, quickMinutes = 240),
+                vipCalls = Calls.ALWAYS, vipMsgs = Msgs.ALWAYS, otherCalls = Calls.CONTACTS, otherMsgs = Msgs.WORDS,
+                hideVisual = false, quickMinutes = 240),
             Mode("meet", "פגישות", "👥", priority = 2,
                 useCalendar = true, keywords = listOf("פגישה", "ישיבה", "ועדה", "הדרכה"),
-                calls = Calls.LIST_ONLY, repeatCallers = true, hideVisual = false, quickMinutes = 60),
+                vipCalls = Calls.ALWAYS, vipMsgs = Msgs.ALWAYS, otherCalls = Calls.SECOND, otherMsgs = Msgs.WORDS,
+                hideVisual = false, quickMinutes = 60),
             Mode("therapy", "טיפולים", "🧠", priority = 4,
                 useCalendar = true, keywords = listOf("טיפול"),
-                calls = Calls.LIST_ONLY, repeatCallers = false, hideVisual = true, quickMinutes = 50),
+                vipCalls = Calls.SECOND, vipMsgs = Msgs.WORDS, otherCalls = Calls.NO, otherMsgs = Msgs.NO,
+                hideVisual = true, quickMinutes = 50),
         )
     }
 
@@ -109,7 +127,8 @@ object Store {
         put("useCal", m.useCalendar); put("cals", JSONArray(m.calendarIds.toList()))
         put("kw", JSONArray(m.keywords)); put("busy", m.busyOnly)
         put("max", m.maxMinutes); put("alarm", m.endOnAlarm)
-        put("calls", m.calls); put("repeat", m.repeatCallers)
+        put("vc", m.vipCalls); put("vcm", m.vipCallMin); put("vm", m.vipMsgs)
+        put("oc", m.otherCalls); put("ocm", m.otherCallMin); put("om", m.otherMsgs)
         put("people", peopleTo(m.people)); put("apps", JSONArray(m.apps.toList()))
         put("pw", JSONArray(m.passWords)); put("hide", m.hideVisual); put("sum", m.summary)
         put("quick", m.quickMinutes); put("media", m.allowMedia)
@@ -127,9 +146,17 @@ object Store {
             windows = windows, useCalendar = o.optBoolean("useCal"),
             calendarIds = longs(o.optJSONArray("cals")).toSet(), keywords = strs(o.optJSONArray("kw")),
             busyOnly = o.optBoolean("busy", true), maxMinutes = o.optInt("max"),
-            endOnAlarm = o.optBoolean("alarm"), calls = o.optInt("calls"),
-            repeatCallers = o.optBoolean("repeat", true), people = peopleFrom(o.optJSONArray("people")),
-            apps = strs(o.optJSONArray("apps")).toSet(), passWords = strs(o.optJSONArray("pw")),
+            endOnAlarm = o.optBoolean("alarm"),
+            // first version stored "calls" + "repeat": translate them once
+            vipCalls = o.optInt("vc", Calls.ALWAYS), vipCallMin = o.optInt("vcm", 5),
+            vipMsgs = o.optInt("vm", Msgs.ALWAYS),
+            otherCalls = if (o.has("oc")) o.getInt("oc") else when (o.optInt("calls")) {
+                1 -> Calls.CONTACTS; 2 -> Calls.EVERYONE
+                else -> if (o.optBoolean("repeat", true)) Calls.SECOND else Calls.NO },
+            otherCallMin = o.optInt("ocm", 5),
+            otherMsgs = if (o.has("om")) o.getInt("om") else Msgs.WORDS,
+            people = peopleFrom(o.optJSONArray("people")),
+            apps = strs(o.optJSONArray("apps")).toSet(), passWords = strs(o.optJSONArray("pw")).ifEmpty { if (o.has("vc")) emptyList() else listOf("דחוף", "חירום") },
             hideVisual = o.optBoolean("hide"), summary = o.optBoolean("sum", true),
             quickMinutes = o.optInt("quick", 60), allowMedia = o.optBoolean("media", true),
         )
