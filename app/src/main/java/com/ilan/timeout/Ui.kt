@@ -87,6 +87,7 @@ fun modeLines(m: Mode): List<String> {
         if (m.windows.isEmpty() && !(m.useCalendar && m.keywords.isNotEmpty())) l.add("⚠️ אין שעות – לא יופעל לבד")
     }
     l.add("👨‍👧 שיחה: " + callRule(m.vipCalls, m.vipCallMin, true) + " · הודעה: " + msgRule(m.vipMsgs, true))
+    l.add((if (m.passSound) "🔔 צלצול" else "🔕 בלי צלצול") + " · " + (if (m.passVibrate) "📳 רטט" else "בלי רטט"))
     l.add("👥 שיחה: " + callRule(m.otherCalls, m.otherCallMin, false) + " · הודעה: " +
         (if (m.otherMsgs == Msgs.NO) "לא" else "רק עם מילה דחופה") + if (m.hideVisual) " · 🙈" else "")
     return l
@@ -459,6 +460,12 @@ fun EditScreen(a: MainActivity, id: String) {
             }
         }
 
+        Section("🔔 צלצול ורטט", "למה שעובר את השקט – שיחות והודעות לפי הכללים למעלה") {
+            SwitchRow("עם צלצול", m.passSound, if (m.passSound) "שיחה מצלצלת והודעה משמיעה צליל" else "בלי צליל בכלל") { m = m.copy(passSound = it) }
+            SwitchRow("עם רטט", m.passVibrate, if (m.passVibrate) "הטלפון רוטט" else "בלי רטט") { m = m.copy(passVibrate = it) }
+            if (!m.passSound && !m.passVibrate) Text("⚠️ בלי צלצול ובלי רטט – מה שעובר רק יופיע על המסך", color = Warn, fontSize = 13.sp)
+        }
+
         Section("🚨 מילים דחופות", "הודעה שמכילה אחת מהן עוברת, לפי מה שבחרת למעלה") {
             OutlinedTextField(pwText, { pwText = it }, Modifier.fillMaxWidth(), label = { Text("מילים") },
                 supportingText = { Text("מופרד בפסיקים, למשל: דחוף, חירום, תתקשר") })
@@ -605,6 +612,11 @@ fun SettingsScreen(a: MainActivity) {
                 }
             }
             Text("להוספה: פתח את ההגדרות המהירות ← עיפרון/עריכה ← גרור את 'פסק זמן'.", fontSize = 12.sp, color = Muted)
+        }
+
+        Section("ווידג'ט למסך הבית", "כפתורים להפעלה ולכיבוי של המצבים בלחיצה אחת") {
+            Text("להוספה: לחיצה ארוכה על מקום ריק במסך הבית ← ווידג'טים ← 'פסק זמן'. המצבים הידניים מופיעים ראשונים.",
+                fontSize = 13.sp, color = Ink)
         }
 
         Section("השעון") {

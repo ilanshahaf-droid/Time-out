@@ -227,6 +227,7 @@ object Engine {
         try { scheduleNext(c, now) } catch (_: Throwable) {}
         Store.bump()
         QuickTile.update(c)
+        ModesWidget.refresh(c)
     }
 
     private fun markSelf(c: Context) = pr(c).edit().putLong("selfAt", System.currentTimeMillis()).apply()

@@ -58,6 +58,8 @@ data class Mode(
     val summary: Boolean = true,
     val quickMinutes: Int = 60,            // 0 = until I turn it off
     val allowMedia: Boolean = true,
+    val passSound: Boolean = true,         // what gets through rings / makes a sound
+    val passVibrate: Boolean = true,       // what gets through vibrates
 )
 
 data class Held(val key: String, val pkg: String, val title: String, val text: String, val time: Long)
@@ -141,6 +143,7 @@ object Store {
         put("people", peopleTo(m.people)); put("apps", JSONArray(m.apps.toList()))
         put("pw", JSONArray(m.passWords)); put("hide", m.hideVisual); put("sum", m.summary)
         put("quick", m.quickMinutes); put("media", m.allowMedia)
+        put("psnd", m.passSound); put("pvib", m.passVibrate)
     }
 
     private fun modeFrom(o: JSONObject): Mode {
@@ -169,6 +172,7 @@ object Store {
             apps = strs(o.optJSONArray("apps")).toSet(), passWords = strs(o.optJSONArray("pw")).ifEmpty { if (o.has("vc")) emptyList() else listOf("דחוף", "חירום") },
             hideVisual = o.optBoolean("hide"), summary = o.optBoolean("sum", true),
             quickMinutes = o.optInt("quick", 60), allowMedia = o.optBoolean("media", true),
+            passSound = o.optBoolean("psnd", true), passVibrate = o.optBoolean("pvib", true),
         )
     }
 

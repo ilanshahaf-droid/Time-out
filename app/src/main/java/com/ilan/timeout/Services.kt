@@ -53,15 +53,17 @@ object Notif {
     fun passChannel(c: Context): String {
         val nm = nm(c)
         val p = Store.prefs(c)
+        try { nm.notificationChannels.filter { it.id.startsWith("pass_") }.forEach { nm.deleteNotificationChannel(it.id) } } catch (_: Throwable) {}
         var n = p.getInt("passCh", 1)
-        var id = "pass_$n"
+        var id = "passq_$n"
         val ch = nm.getNotificationChannel(id)
         if (ch != null && !ch.canBypassDnd() && nm.isNotificationPolicyAccessGranted) {
-            nm.deleteNotificationChannel(id); n++; id = "pass_$n"; p.edit().putInt("passCh", n).apply()
+            nm.deleteNotificationChannel(id); n++; id = "passq_$n"; p.edit().putInt("passCh", n).apply()
         }
         if (nm.getNotificationChannel(id) == null) {
+            // Silent channel: the sound and vibration are played by the app, as chosen for each mode.
             nm.createNotificationChannel(NotificationChannel(id, "התראות שעוברות את פסק הזמן", NotificationManager.IMPORTANCE_HIGH).apply {
-                setBypassDnd(true); enableVibration(true)
+                setBypassDnd(true); setSound(null, null); enableVibration(false)
             })
         }
         return id
@@ -114,7 +116,7 @@ object Notif {
         try { nm(c).notify(SUMMARY_ID, b.build()) } catch (_: Throwable) {}
     }
 
-    fun pass(c: Context, sbn: StatusBarNotification, title: String, text: String, why: String) {
+    fun pass(c: Context, m: Mode, sbn: StatusBarNotification, title: String, text: String, why: String) {
         val label = appLabel(c, sbn.packageName)
         val b = Notification.Builder(c, passChannel(c))
             .setSmallIcon(R.drawable.ic_stat)
@@ -126,7 +128,7 @@ object Notif {
             .setAutoCancel(true)
             .setContentIntent(sbn.notification.contentIntent ?: openApp(c))
         try { nm(c).notify(1000 + (sbn.key.hashCode() and 0xFFFFF), b.build()) } catch (_: Throwable) {}
-        if (!bypassOk(c)) Ring.beep(c)
+        Ring.beep(c, m.passSound, m.passVibrate)
     }
 }
 
@@ -141,9 +143,9 @@ object Ring {
         .setUsage(AudioAttributes.USAGE_ALARM)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
 
-    fun play(c: Context) {
+    fun play(c: Context, sound: Boolean = true, vibrate: Boolean = true) {
         stop()
-        try {
+        if (sound) try {
             val uri = RingtoneManager.getActualDefaultRingtoneUri(c, RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             val r = RingtoneManager.getRingtone(c, uri) ?: return
@@ -151,7 +153,7 @@ object Ring {
             r.isLooping = true
             r.play(); tone = r
         } catch (_: Throwable) {}
-        try { vib(c)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 900, 700), 0)) } catch (_: Throwable) {}
+        if (vibrate) try { vib(c)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 900, 700), 0)) } catch (_: Throwable) {}
         h.postDelayed({ stop(c) }, 60_000)
     }
 
@@ -162,13 +164,13 @@ object Ring {
         if (c != null) try { vib(c)?.cancel() } catch (_: Throwable) {}
     }
 
-    fun beep(c: Context) {
-        try {
+    fun beep(c: Context, sound: Boolean = true, vibrate: Boolean = true) {
+        if (sound) try {
             val r = RingtoneManager.getRingtone(c, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)) ?: return
             r.audioAttributes = alarmAttrs
             r.play()
         } catch (_: Throwable) {}
-        try { vib(c)?.vibrate(VibrationEffect.createOneShot(400, VibrationEffect.DEFAULT_AMPLITUDE)) } catch (_: Throwable) {}
+        if (vibrate) try { vib(c)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 150, 300), -1)) } catch (_: Throwable) {}
     }
 }
 
@@ -222,7 +224,7 @@ class CallReceiver : BroadcastReceiver() {
                 val nm = c.getSystemService(NotificationManager::class.java)
                 if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) return
                 if (m.otherCalls == Calls.EVERYONE) return // the system already lets every call ring
-                if (Allow.callRings(c, m, num, now, prev)) Ring.play(c.applicationContext)
+                if (Allow.callRings(c, m, num, now, prev)) Ring.play(c.applicationContext, m.passSound, m.passVibrate)
             }
             else -> Ring.stop(c.applicationContext)
         }
@@ -267,7 +269,7 @@ class Listener : NotificationListenerService() {
             val h = (sbn.key + "|" + text).hashCode()
             if (!recent.add(h)) return
             if (recent.size > 80) recent.remove(recent.first())
-            Notif.pass(c, sbn, title, text, why)
+            Notif.pass(c, m, sbn, title, text, why)
         } else {
             Store.addHeld(c, Held(sbn.key, sbn.packageName, title, text, sbn.postTime))
         }
@@ -308,11 +310,14 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 class ActionReceiver : BroadcastReceiver() {
-    companion object { const val END = "com.ilan.timeout.END"; const val PLUS = "com.ilan.timeout.PLUS" }
+    companion object {
+        const val END = "com.ilan.timeout.END"; const val PLUS = "com.ilan.timeout.PLUS"; const val TOGGLE = "com.ilan.timeout.TOGGLE"
+    }
     override fun onReceive(c: Context, i: Intent) {
         when (i.action) {
             END -> Engine.endNow(c)
             PLUS -> Engine.extend(c, 15)
+            TOGGLE -> Store.mode(c, i.getStringExtra("mode"))?.let { Engine.toggle(c, it) }
         }
     }
 }
