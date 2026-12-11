@@ -221,10 +221,19 @@ class CallReceiver : BroadcastReceiver() {
                 if (now - prev < 30_000) return // same call reported twice
                 p.edit().putLong("call_$d", now).apply()
                 val m = Store.mode(c, p.getString("sessMode", null)) ?: return
-                val nm = c.getSystemService(NotificationManager::class.java)
-                if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) return
-                if (m.otherCalls == Calls.EVERYONE) return // the system already lets every call ring
-                if (Allow.callRings(c, m, num, now, prev)) Ring.play(c.applicationContext, m.passSound, m.passVibrate)
+                when (Quiet.of(m)) {
+                    Quiet.NORMAL -> return // the phone rings normally anyway
+                    Quiet.VIBRATE -> {
+                        // every call vibrates already; allowed callers also ring, if chosen
+                        if (m.passSound && Allow.callRings(c, m, num, now, prev)) Ring.play(c.applicationContext, true, false)
+                    }
+                    Quiet.SILENT -> {
+                        val nm = c.getSystemService(NotificationManager::class.java)
+                        if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) return
+                        if (m.otherCalls == Calls.EVERYONE) return // the system already lets every call ring
+                        if (Allow.callRings(c, m, num, now, prev)) Ring.play(c.applicationContext, m.passSound, m.passVibrate)
+                    }
+                }
             }
             else -> Ring.stop(c.applicationContext)
         }
@@ -255,9 +264,12 @@ class Listener : NotificationListenerService() {
         if (n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_TRANSPORT ||
             n.category == Notification.CATEGORY_PROGRESS || n.category == Notification.CATEGORY_SERVICE) return
 
-        // Already let through by the system? Then leave it alone.
-        val r = NotificationListenerService.Ranking()
-        if (currentRanking.getRanking(sbn.key, r) && r.matchesInterruptionFilter()) return
+        val dnd = getSystemService(NotificationManager::class.java).currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        // Already let through by "do not disturb"? Then leave it alone.
+        if (dnd) {
+            val r = NotificationListenerService.Ranking()
+            if (currentRanking.getRanking(sbn.key, r) && r.matchesInterruptionFilter()) return
+        }
 
         val ex = n.extras
         val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
@@ -265,6 +277,15 @@ class Listener : NotificationListenerService() {
         if (title.isBlank() && text.isBlank()) return
 
         val why = reason(c, m, sbn, title, text)
+        if (!dnd) {
+            // Vibrate-only mode: the phone already shows and vibrates everything.
+            // What is allowed through also gets a sound, if chosen.
+            if (why != null && m.passSound && !m.baseSound) {
+                val h = (sbn.key + "|" + text).hashCode()
+                if (recent.add(h)) { if (recent.size > 80) recent.remove(recent.first()); Ring.beep(c, true, false) }
+            } else if (why == null) Store.addHeld(c, Held(sbn.key, sbn.packageName, title, text, sbn.postTime))
+            return
+        }
         if (why != null) {
             val h = (sbn.key + "|" + text).hashCode()
             if (!recent.add(h)) return

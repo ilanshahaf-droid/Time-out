@@ -9,6 +9,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.provider.CalendarContract
 import org.json.JSONObject
 import java.util.Calendar
@@ -19,6 +20,18 @@ const val MIN = 60_000L
 
 data class Active(val mode: Mode, val start: Long, val end: Long, val source: String, val open: Boolean = false) {
     val manual get() = source == Engine.MANUAL
+}
+
+/** What "quiet" means in a mode, for everything that does not get through. */
+enum class Quiet {
+    SILENT, VIBRATE, NORMAL;
+    companion object {
+        fun of(m: Mode) = when {
+            m.baseSound -> NORMAL
+            m.baseVibrate -> VIBRATE
+            else -> SILENT
+        }
+    }
 }
 
 data class Next(val mode: Mode, val time: Long, val why: String)
@@ -245,13 +258,27 @@ object Engine {
                     .putInt("prevFilter", nm.currentInterruptionFilter)
                     .putInt("pp_cats", old.priorityCategories).putInt("pp_call", old.priorityCallSenders)
                     .putInt("pp_msg", old.priorityMessageSenders).putInt("pp_vis", old.suppressedVisualEffects)
+                    .putInt("prevRinger", audio(c).ringerMode)
                     .apply()
                 Store.saveHeld(c, emptyList())
             } else if (sess != a.mode.id) p.edit().putString("sessMode", a.mode.id).apply()
             p.edit().putLong("sessEnd", a.end).putString("sessSource", a.source).apply()
-            setPolicy(c, nm, a.mode)
-            if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_PRIORITY) {
-                markSelf(c); nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+            when (Quiet.of(a.mode)) {
+                Quiet.SILENT -> {
+                    // full quiet: the system's "do not disturb" (the watch follows it)
+                    setPolicy(c, nm, a.mode)
+                    if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_PRIORITY) {
+                        markSelf(c); nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                    }
+                }
+                else -> {
+                    // vibrate only / normal ringing: no "do not disturb", just the phone's sound mode
+                    if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) {
+                        markSelf(c); nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                    }
+                    val want = if (Quiet.of(a.mode) == Quiet.VIBRATE) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
+                    try { if (audio(c).ringerMode != want) audio(c).ringerMode = want } catch (_: Throwable) {}
+                }
             }
             Notif.status(c, a)
         } else {
@@ -259,6 +286,7 @@ object Engine {
             if (sess == null) return
             val m = Store.mode(c, sess)
             p.edit().remove("sessMode").remove("sessEnd").apply()
+            val hadRinger = p.contains("prevRinger")
             if (access) {
                 markSelf(c)
                 try {
@@ -268,11 +296,18 @@ object Engine {
                 } catch (_: Throwable) {}
                 val prev = p.getInt("prevFilter", NotificationManager.INTERRUPTION_FILTER_ALL)
                 nm.setInterruptionFilter(if (prev == NotificationManager.INTERRUPTION_FILTER_UNKNOWN) NotificationManager.INTERRUPTION_FILTER_ALL else prev)
+                if (hadRinger) try {
+                    val r = p.getInt("prevRinger", AudioManager.RINGER_MODE_NORMAL)
+                    if (audio(c).ringerMode != r) audio(c).ringerMode = r
+                } catch (_: Throwable) {}
+                p.edit().remove("prevRinger").apply()
             }
             Ring.stop()
             if (m == null || m.summary) Notif.summary(c, m)
         }
     }
+
+    fun audio(c: Context): AudioManager = c.getSystemService(AudioManager::class.java)
 
     private fun setPolicy(c: Context, nm: NotificationManager, m: Mode) {
         var cats = Policy.PRIORITY_CATEGORY_ALARMS

@@ -87,7 +87,8 @@ fun modeLines(m: Mode): List<String> {
         if (m.windows.isEmpty() && !(m.useCalendar && m.keywords.isNotEmpty())) l.add("⚠️ אין שעות – לא יופעל לבד")
     }
     l.add("👨‍👧 שיחה: " + callRule(m.vipCalls, m.vipCallMin, true) + " · הודעה: " + msgRule(m.vipMsgs, true))
-    l.add((if (m.passSound) "🔔 צלצול" else "🔕 בלי צלצול") + " · " + (if (m.passVibrate) "📳 רטט" else "בלי רטט"))
+    l.add(when (Quiet.of(m)) { Quiet.SILENT -> "🤫 שקט מלא"; Quiet.VIBRATE -> "📳 רטט בלבד"; Quiet.NORMAL -> "🔔 צלצול רגיל" } +
+        " · מה שעובר: " + listOfNotNull(if (m.passSound) "צלצול" else null, if (m.passVibrate) "רטט" else null).ifEmpty { listOf("בשקט") }.joinToString(" + "))
     l.add("👥 שיחה: " + callRule(m.otherCalls, m.otherCallMin, false) + " · הודעה: " +
         (if (m.otherMsgs == Msgs.NO) "לא" else "רק עם מילה דחופה") + if (m.hideVisual) " · 🙈" else "")
     return l
@@ -429,6 +430,16 @@ fun EditScreen(a: MainActivity, id: String) {
             if (m.auto) SwitchRow("להפסיק כשהשעון המעורר מצלצל", m.endOnAlarm, "מתאים לשינה – גם אם השעה המתוכננת עוד לא הגיעה") { m = m.copy(endOnAlarm = it) }
         }
 
+        Section("🤫 השקט עצמו", "מה קורה עם כל השאר – כל מה שלא מוגדר לעבור") {
+            SwitchRow("צלצול", m.baseSound, if (m.baseSound) "הטלפון מצלצל כרגיל" else "בלי צלצול") { m = m.copy(baseSound = it) }
+            SwitchRow("רטט", m.baseVibrate || m.baseSound, if (m.baseVibrate || m.baseSound) "הטלפון רוטט" else "בלי רטט") { m = m.copy(baseVibrate = it) }
+            Text(when (Quiet.of(m)) {
+                Quiet.SILENT -> "🤫 שקט מלא – 'נא לא להפריע' (גם בשעון). רק מה שתגדיר למטה עובר"
+                Quiet.VIBRATE -> "📳 רטט בלבד – כל שיחה והודעה רוטטת בלי צלצול. מי שמוגדר למטה יקבל גם צלצול"
+                Quiet.NORMAL -> "🔔 צלצול רגיל – המצב לא משתיק כלום"
+            }, fontSize = 13.sp, color = Brand)
+        }
+
         Section("👨‍👧 הילדים והאנשים שלי", "מי שב'תמיד עוברים' בהגדרות" + (if (always.isEmpty()) " (עוד לא הוגדרו)" else ": " + always.joinToString(", ") { it.name }) + ", ועוד מי שתוסיף כאן") {
             Text("כשמתקשרים:", fontSize = 14.sp, color = Ink)
             ChipRow(listOf(Calls.ALWAYS to "מצלצל תמיד", Calls.SECOND to "רק בשיחה שנייה", Calls.NO to "לא מצלצל"), m.vipCalls) { m = m.copy(vipCalls = it) }
@@ -460,7 +471,7 @@ fun EditScreen(a: MainActivity, id: String) {
             }
         }
 
-        Section("🔔 צלצול ורטט", "למה שעובר את השקט – שיחות והודעות לפי הכללים למעלה") {
+        Section("🔔 צלצול ורטט למה שעובר", "לשיחות והודעות שעוברות את השקט, לפי הכללים למעלה") {
             SwitchRow("עם צלצול", m.passSound, if (m.passSound) "שיחה מצלצלת והודעה משמיעה צליל" else "בלי צליל בכלל") { m = m.copy(passSound = it) }
             SwitchRow("עם רטט", m.passVibrate, if (m.passVibrate) "הטלפון רוטט" else "בלי רטט") { m = m.copy(passVibrate = it) }
             if (!m.passSound && !m.passVibrate) Text("⚠️ בלי צלצול ובלי רטט – מה שעובר רק יופיע על המסך", color = Warn, fontSize = 13.sp)
@@ -472,7 +483,9 @@ fun EditScreen(a: MainActivity, id: String) {
         }
 
         Section("איך להשתיק") {
-            SwitchRow("להסתיר התראות מהמסך", m.hideVisual, "כבוי = ההתראות מופיעות, רק בלי צליל ורטט") { m = m.copy(hideVisual = it) }
+            if (Quiet.of(m) == Quiet.SILENT)
+                SwitchRow("להסתיר התראות מהמסך", m.hideVisual, "כבוי = ההתראות מופיעות, רק בלי צליל ורטט") { m = m.copy(hideVisual = it) }
+            else Text("הסתרת התראות אפשרית רק בשקט מלא", fontSize = 12.sp, color = Muted)
             SwitchRow("לאפשר צלילי מדיה", m.allowMedia, "סרטונים ומוזיקה ימשיכו להשמיע צליל") { m = m.copy(allowMedia = it) }
             SwitchRow("סיכום בסוף", m.summary, "כמה התראות חיכו לך ומאיפה") { m = m.copy(summary = it) }
         }

@@ -58,6 +58,8 @@ data class Mode(
     val summary: Boolean = true,
     val quickMinutes: Int = 60,            // 0 = until I turn it off
     val allowMedia: Boolean = true,
+    val baseSound: Boolean = false,        // the quiet itself: does everything else ring?
+    val baseVibrate: Boolean = false,      // ...and does everything else vibrate? (no sound + vibrate = vibrate mode)
     val passSound: Boolean = true,         // what gets through rings / makes a sound
     val passVibrate: Boolean = true,       // what gets through vibrates
 )
@@ -85,6 +87,12 @@ object Store {
                     it.copy(auto = false, quickMinutes = 0, maxMinutes = if (it.maxMinutes == 0) (if (it.id == "meet") 180 else 120) else it.maxMinutes)
                 else it
             }
+            saveModes(c, fixed); return fixed
+        }
+        if (!p(c).getBoolean("mig4", false)) {
+            // meetings: no ringing, but vibration stays on
+            p(c).edit().putBoolean("mig4", true).apply()
+            val fixed = list.map { if (it.id == "meet") it.copy(baseVibrate = true) else it }
             saveModes(c, fixed); return fixed
         }
         return list
@@ -120,7 +128,7 @@ object Store {
                     Window(setOf(5), 9 * 60, 14 * 60)),
                 vipCalls = Calls.ALWAYS, vipMsgs = Msgs.ALWAYS, otherCalls = Calls.CONTACTS, otherMsgs = Msgs.WORDS,
                 hideVisual = false, quickMinutes = 240),
-            Mode("meet", "פגישה", "👥", priority = 2, auto = false, maxMinutes = 180,
+            Mode("meet", "פגישה", "👥", priority = 2, auto = false, maxMinutes = 180, baseVibrate = true,
                 vipCalls = Calls.ALWAYS, vipMsgs = Msgs.ALWAYS, otherCalls = Calls.SECOND, otherMsgs = Msgs.WORDS,
                 hideVisual = false, quickMinutes = 0),
             Mode("therapy", "טיפול", "🧠", priority = 4, auto = false, maxMinutes = 120,
@@ -143,7 +151,7 @@ object Store {
         put("people", peopleTo(m.people)); put("apps", JSONArray(m.apps.toList()))
         put("pw", JSONArray(m.passWords)); put("hide", m.hideVisual); put("sum", m.summary)
         put("quick", m.quickMinutes); put("media", m.allowMedia)
-        put("psnd", m.passSound); put("pvib", m.passVibrate)
+        put("psnd", m.passSound); put("pvib", m.passVibrate); put("bsnd", m.baseSound); put("bvib", m.baseVibrate)
     }
 
     private fun modeFrom(o: JSONObject): Mode {
@@ -173,6 +181,7 @@ object Store {
             hideVisual = o.optBoolean("hide"), summary = o.optBoolean("sum", true),
             quickMinutes = o.optInt("quick", 60), allowMedia = o.optBoolean("media", true),
             passSound = o.optBoolean("psnd", true), passVibrate = o.optBoolean("pvib", true),
+            baseSound = o.optBoolean("bsnd", false), baseVibrate = o.optBoolean("bvib", false),
         )
     }
 
