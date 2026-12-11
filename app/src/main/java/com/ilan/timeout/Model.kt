@@ -37,6 +37,7 @@ data class Mode(
     val emoji: String,
     val enabled: Boolean = true,
     val priority: Int = 2,                 // higher wins when two modes overlap
+    val auto: Boolean = true,              // false = manual only: one tap on, one tap off
     val windows: List<Window> = emptyList(),
     val useCalendar: Boolean = false,
     val calendarIds: Set<Long> = emptySet(), // empty = all calendars
@@ -55,7 +56,7 @@ data class Mode(
     val passWords: List<String> = listOf("דחוף", "חירום"),
     val hideVisual: Boolean = false,
     val summary: Boolean = true,
-    val quickMinutes: Int = 60,
+    val quickMinutes: Int = 60,            // 0 = until I turn it off
     val allowMedia: Boolean = true,
 )
 
@@ -72,9 +73,19 @@ object Store {
     // ---------- modes ----------
     fun modes(c: Context): List<Mode> {
         val s = p(c).getString("modes", null) ?: return defaults().also { saveModes(c, it) }
-        return try {
+        val list = try {
             val a = JSONArray(s); (0 until a.length()).map { modeFrom(a.getJSONObject(it)) }
         } catch (_: Throwable) { defaults() }
+        if (!p(c).getBoolean("mig3", false)) {
+            p(c).edit().putBoolean("mig3", true).apply()
+            val fixed = list.map {
+                if (it.id == "meet" || it.id == "therapy")
+                    it.copy(auto = false, quickMinutes = 0, maxMinutes = if (it.maxMinutes == 0) (if (it.id == "meet") 180 else 120) else it.maxMinutes)
+                else it
+            }
+            saveModes(c, fixed); return fixed
+        }
+        return list
     }
 
     fun mode(c: Context, id: String?): Mode? = if (id == null) null else modes(c).firstOrNull { it.id == id }
@@ -107,20 +118,18 @@ object Store {
                     Window(setOf(5), 9 * 60, 14 * 60)),
                 vipCalls = Calls.ALWAYS, vipMsgs = Msgs.ALWAYS, otherCalls = Calls.CONTACTS, otherMsgs = Msgs.WORDS,
                 hideVisual = false, quickMinutes = 240),
-            Mode("meet", "פגישות", "👥", priority = 2,
-                useCalendar = true, keywords = listOf("פגישה", "ישיבה", "ועדה", "הדרכה"),
+            Mode("meet", "פגישה", "👥", priority = 2, auto = false, maxMinutes = 180,
                 vipCalls = Calls.ALWAYS, vipMsgs = Msgs.ALWAYS, otherCalls = Calls.SECOND, otherMsgs = Msgs.WORDS,
-                hideVisual = false, quickMinutes = 60),
-            Mode("therapy", "טיפולים", "🧠", priority = 4,
-                useCalendar = true, keywords = listOf("טיפול"),
+                hideVisual = false, quickMinutes = 0),
+            Mode("therapy", "טיפול", "🧠", priority = 4, auto = false, maxMinutes = 120,
                 vipCalls = Calls.SECOND, vipMsgs = Msgs.WORDS, otherCalls = Calls.NO, otherMsgs = Msgs.NO,
-                hideVisual = true, quickMinutes = 50),
+                hideVisual = true, quickMinutes = 0),
         )
     }
 
     private fun modeTo(m: Mode) = JSONObject().apply {
         put("id", m.id); put("name", m.name); put("emoji", m.emoji); put("enabled", m.enabled)
-        put("priority", m.priority)
+        put("priority", m.priority); put("auto", m.auto)
         put("windows", JSONArray().apply {
             m.windows.forEach { w -> put(JSONObject().put("d", JSONArray(w.days.sorted())).put("s", w.start).put("e", w.end)) }
         })
@@ -143,6 +152,7 @@ object Store {
         return Mode(
             id = o.getString("id"), name = o.optString("name"), emoji = o.optString("emoji", "⏸"),
             enabled = o.optBoolean("enabled", true), priority = o.optInt("priority", 2),
+            auto = o.optBoolean("auto", true),
             windows = windows, useCalendar = o.optBoolean("useCal"),
             calendarIds = longs(o.optJSONArray("cals")).toSet(), keywords = strs(o.optJSONArray("kw")),
             busyOnly = o.optBoolean("busy", true), maxMinutes = o.optInt("max"),

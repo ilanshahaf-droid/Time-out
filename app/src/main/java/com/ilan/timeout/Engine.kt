@@ -17,7 +17,7 @@ import kotlin.math.min
 
 const val MIN = 60_000L
 
-data class Active(val mode: Mode, val start: Long, val end: Long, val source: String) {
+data class Active(val mode: Mode, val start: Long, val end: Long, val source: String, val open: Boolean = false) {
     val manual get() = source == Engine.MANUAL
 }
 
@@ -70,8 +70,9 @@ object Cal {
     fun matches(m: Mode, e: Ev): Boolean {
         if (m.calendarIds.isNotEmpty() && e.calId !in m.calendarIds) return false
         if (m.busyOnly && !e.busy) return false
+        // Without words the calendar is not used at all – "every event" turned out too broad.
         val kws = m.keywords.map { it.trim() }.filter { it.isNotEmpty() }
-        return kws.isEmpty() || kws.any { e.title.contains(it, ignoreCase = true) }
+        return kws.isNotEmpty() && kws.any { e.title.contains(it, ignoreCase = true) }
     }
 }
 
@@ -82,18 +83,29 @@ object Engine {
     private fun pr(c: Context) = Store.prefs(c)
 
     // ---------------- user actions ----------------
+    /** minutes = 0: on until turned off (with the mode's "at most" as a safety limit, or 12 hours). */
     fun startManual(c: Context, modeId: String, minutes: Int) {
         val now = System.currentTimeMillis()
+        val m = Store.mode(c, modeId)
+        val open = minutes <= 0
+        val len = if (!open) minutes else if ((m?.maxMinutes ?: 0) > 0) m!!.maxMinutes else 12 * 60
         pr(c).edit().putString("manualId", modeId).putLong("manualStart", now)
-            .putLong("manualUntil", now + minutes * MIN).apply()
+            .putLong("manualUntil", now + len * MIN).putBoolean("manualOpen", open).apply()
         refresh(c)
+    }
+
+    /** One tap: starts the mode, or ends it if it is the one running now. */
+    fun toggle(c: Context, m: Mode) {
+        val a = current(c)
+        if (a != null && a.mode.id == m.id && Store.prefs(c).getString("sessMode", null) != null) endNow(c)
+        else startManual(c, m.id, m.quickMinutes)
     }
 
     fun extend(c: Context, minutes: Int) {
         val now = System.currentTimeMillis()
         val a = current(c, now) ?: return
         pr(c).edit().putString("manualId", a.mode.id).putLong("manualStart", a.start)
-            .putLong("manualUntil", max(a.end, now) + minutes * MIN).apply()
+            .putLong("manualUntil", max(a.end, now) + minutes * MIN).putBoolean("manualOpen", false).apply()
         refresh(c)
     }
 
@@ -155,12 +167,12 @@ object Engine {
         val mid = p.getString("manualId", null)
         val mu = p.getLong("manualUntil", 0)
         if (mid != null && mu > now) modes.firstOrNull { it.id == mid }?.let {
-            res.add(Active(it, p.getLong("manualStart", now), mu, MANUAL))
+            res.add(Active(it, p.getLong("manualStart", now), mu, MANUAL, p.getBoolean("manualOpen", false)))
         }
         val sk = skips(c)
         val events = if (modes.any { it.enabled && it.useCalendar }) Cal.events(c, now) else emptyList()
         for (m in modes) {
-            if (!m.enabled) continue
+            if (!m.enabled || !m.auto) continue
             if (withSkips && sk.optLong(m.id, 0) > now) continue
             for (w in m.windows) {
                 val occ = windowOcc(w, now) ?: continue
@@ -189,7 +201,7 @@ object Engine {
     fun upcoming(c: Context, now: Long = System.currentTimeMillis()): Next? {
         var best: Next? = null
         val sk = skips(c)
-        val modes = Store.modes(c).filter { it.enabled }
+        val modes = Store.modes(c).filter { it.enabled && it.auto }
         val events = if (modes.any { it.useCalendar }) Cal.events(c, now, 7 * 24 * 60 * MIN) else emptyList()
         for (m in modes) {
             val skipUntil = sk.optLong(m.id, 0)
@@ -292,7 +304,7 @@ object Engine {
         p.getLong("manualUntil", 0).let { if (it > now) times.add(it) }
         val sk = skips(c)
         sk.keys().forEach { k -> sk.optLong(k, 0).let { if (it > now) times.add(it) } }
-        val modes = Store.modes(c).filter { it.enabled }
+        val modes = Store.modes(c).filter { it.enabled && it.auto }
         for (m in modes) {
             for (w in m.windows) for (d in -1..2) {
                 val s = dayStart(now, d) + w.start * MIN

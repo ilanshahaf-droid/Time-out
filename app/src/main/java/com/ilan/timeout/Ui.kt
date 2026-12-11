@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.ilan.timeout
 
@@ -6,6 +6,7 @@ import android.app.TimePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -78,9 +79,13 @@ fun msgRule(v: Int, vip: Boolean) = when (v) {
 
 fun modeLines(m: Mode): List<String> {
     val l = ArrayList<String>()
-    m.windows.forEach { l.add("⏰ " + daysText(it.days) + " " + range(it.start, it.end)) }
-    if (m.useCalendar) l.add("📅 " + if (m.keywords.isEmpty()) "כל אירוע ביומן" else "אירועים עם: " + m.keywords.joinToString(", "))
-    if (m.windows.isEmpty() && !m.useCalendar) l.add("▶ רק הפעלה ידנית")
+    if (!m.auto) {
+        l.add("👆 ידני – לחיצה מפעילה, לחיצה מכבה" + if (m.quickMinutes > 0) " (${durText(m.quickMinutes)})" else "")
+    } else {
+        m.windows.sortedBy { w -> w.days.minOrNull() ?: 8 }.forEach { l.add("⏰ " + daysText(it.days) + " " + range(it.start, it.end)) }
+        if (m.useCalendar && m.keywords.isNotEmpty()) l.add("📅 אירועים עם: " + m.keywords.joinToString(", "))
+        if (m.windows.isEmpty() && !(m.useCalendar && m.keywords.isNotEmpty())) l.add("⚠️ אין שעות – לא יופעל לבד")
+    }
     l.add("👨‍👧 שיחה: " + callRule(m.vipCalls, m.vipCallMin, true) + " · הודעה: " + msgRule(m.vipMsgs, true))
     l.add("👥 שיחה: " + callRule(m.otherCalls, m.otherCallMin, false) + " · הודעה: " +
         (if (m.otherMsgs == Msgs.NO) "לא" else "רק עם מילה דחופה") + if (m.hideVisual) " · 🙈" else "")
@@ -200,13 +205,22 @@ fun HomeScreen(a: MainActivity) {
                 }
             }
         }
-        item { Text("הפעלה מהירה", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Ink) }
+        item {
+            Column {
+                Text("בלחיצה אחת", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Ink)
+                Text("לחיצה מפעילה, לחיצה נוספת מכבה. לחיצה ארוכה – לבחור לכמה זמן", fontSize = 12.sp, color = Muted)
+            }
+        }
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                modes.forEach { m ->
-                    Surface(shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 1.dp,
-                        modifier = Modifier.clickable { quickFor = m }) {
-                        Text("${m.emoji} ${m.name}", Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = Ink, fontSize = 15.sp)
+                modes.sortedBy { it.auto }.forEach { m ->
+                    val isOn = on && active?.mode?.id == m.id
+                    Surface(shape = RoundedCornerShape(50), color = if (isOn) Brand else Color.White, shadowElevation = 1.dp,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).combinedClickable(
+                            onClick = { Engine.toggle(a, m); if (!isOn) warnNoAccess(a) },
+                            onLongClick = { quickFor = m })) {
+                        Text((if (isOn) "⏹ " else "${m.emoji} ") + m.name, Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            color = if (isOn) Color.White else Ink, fontSize = 16.sp, fontWeight = if (isOn) FontWeight.Bold else FontWeight.Normal)
                     }
                 }
             }
@@ -225,9 +239,13 @@ fun HomeScreen(a: MainActivity) {
     quickFor?.let { m ->
         DurationDialog(m, onDismiss = { quickFor = null }) { mins ->
             Engine.startManual(a, m.id, mins); quickFor = null
-            if (!Store.prefs(a).contains("sessMode")) a.toast("צריך קודם לאשר גישה ל'נא לא להפריע' בהגדרות")
+            warnNoAccess(a)
         }
     }
+}
+
+fun warnNoAccess(a: MainActivity) {
+    if (!Store.prefs(a).contains("sessMode") && Engine.current(a) != null) a.toast("צריך קודם לאשר גישה ל'נא לא להפריע' בהגדרות")
 }
 
 @Composable
@@ -240,13 +258,13 @@ fun StatusCard(a: MainActivity, active: Active?, on: Boolean, next: Next?, held:
             if (active != null) {
                 Text(active.mode.emoji, fontSize = 40.sp)
                 Text(if (isOn) "${active.mode.name} פעיל" else "${active.mode.name} – ממתין להרשאה", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = fg)
-                Text("עד ${hhmm(active.end)} · ${active.source}", color = fg.copy(alpha = 0.85f), fontSize = 14.sp,
+                Text((if (active.open) "עד שתכבה" else "עד ${hhmm(active.end)}") + " · ${active.source}", color = fg.copy(alpha = 0.85f), fontSize = 14.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = { Engine.endNow(a) },
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Brand)) { Text("סיים עכשיו") }
-                    OutlinedButton(onClick = { Engine.extend(a, 15) },
+                    if (!active.open) OutlinedButton(onClick = { Engine.extend(a, 15) },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = fg)) { Text("עוד 15 דק'") }
                 }
             } else {
@@ -283,14 +301,18 @@ fun ModeCard(a: MainActivity, m: Mode, isActive: Boolean) {
                 }
                 modeLines(m).forEach { Text(it, fontSize = 12.5.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
-            Switch(checked = m.enabled, onCheckedChange = { Store.upsert(a, m.copy(enabled = it)); Engine.refresh(a) })
+            if (m.auto) Switch(checked = m.enabled, onCheckedChange = { Store.upsert(a, m.copy(enabled = it)); Engine.refresh(a) })
+            else Button(onClick = { Engine.toggle(a, m); if (!isActive) warnNoAccess(a) },
+                colors = ButtonDefaults.buttonColors(containerColor = if (isActive) Color(0xFFC0392B) else Brand)) {
+                Text(if (isActive) "כבה" else "הפעל")
+            }
         }
     }
 }
 
 @Composable
 fun DurationDialog(m: Mode, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    val opts = (listOf(15, 30, 50, 60, 90, 120, 180, 240, 480) + m.quickMinutes).distinct().sorted()
+    val opts = (listOf(0, 15, 30, 50, 60, 90, 120, 180, 240, 480) + m.quickMinutes).distinct().sorted()
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text("${m.emoji} ${m.name} – לכמה זמן?") },
         text = {
@@ -307,6 +329,7 @@ fun DurationDialog(m: Mode, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
 }
 
 fun durText(m: Int) = when {
+    m == 0 -> "עד שאכבה"
     m < 60 -> "$m דק'"
     m % 60 == 0 -> if (m == 60) "שעה" else if (m == 120) "שעתיים" else "${m / 60} שעות"
     else -> "%d:%02d ש'".format(m / 60, m % 60)
@@ -341,10 +364,26 @@ fun EditScreen(a: MainActivity, id: String) {
                 OutlinedTextField(m.emoji, { m = m.copy(emoji = it.take(4)) }, Modifier.width(76.dp), singleLine = true, label = { Text("סמל") })
                 OutlinedTextField(m.name, { m = m.copy(name = it) }, Modifier.weight(1f), singleLine = true, label = { Text("שם המצב") })
             }
-            SwitchRow("המצב פעיל (מופעל אוטומטית)", m.enabled) { m = m.copy(enabled = it) }
         }
 
-        Section("שעות קבועות", "ימים ושעות שבהם המצב נדלק לבד") {
+        Section("איך המצב נדלק") {
+            ChipRow(listOf(0 to "👆 ידני – בלחיצה", 1 to "⏰ אוטומטי – לפי שעות"), if (m.auto) 1 else 0) { m = m.copy(auto = it == 1) }
+            if (!m.auto) {
+                Text("לחיצה על המצב במסך הבית או בכפתור המהיר מפעילה אותו, ולחיצה נוספת מכבה.", fontSize = 13.sp, color = Muted)
+                Text("כמה זמן אחרי לחיצה:", fontSize = 13.sp, color = Muted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0, 30, 45, 50, 60, 90, 120).forEach { o ->
+                        FilterChip(selected = m.quickMinutes == o, onClick = { m = m.copy(quickMinutes = o) }, label = { Text(durText(o)) })
+                    }
+                }
+                if (m.quickMinutes == 0) Text("ליתר ביטחון ייכבה לבד אחרי " + (if (m.maxMinutes > 0) durText(m.maxMinutes) else "12 שעות") + " (ניתן לשנות ב'מתי להפסיק')",
+                    fontSize = 12.sp, color = Muted)
+            } else {
+                SwitchRow("הפעלה אוטומטית פועלת", m.enabled) { m = m.copy(enabled = it) }
+            }
+        }
+
+        if (m.auto) Section("שעות קבועות", "ימים ושעות שבהם המצב נדלק לבד") {
             m.windows.forEachIndexed { i, w ->
                 WindowEditor(a, w, onChange = { nw -> m = m.copy(windows = m.windows.toMutableList().also { it[i] = nw }) },
                     onDelete = { m = m.copy(windows = m.windows.filterIndexed { j, _ -> j != i }) })
@@ -355,7 +394,7 @@ fun EditScreen(a: MainActivity, id: String) {
             }
         }
 
-        Section("לפי היומן", "נדלק בדיוק בזמן האירוע ונכבה כשהוא נגמר") {
+        if (m.auto) Section("לפי היומן", "נדלק רק באירועים שהשם שלהם כולל מילה שתכתוב") {
             SwitchRow("להפעיל בזמן אירועים ביומן", m.useCalendar) { m = m.copy(useCalendar = it) }
             if (m.useCalendar) {
                 if (!Cal.hasPerm(a)) {
@@ -372,8 +411,8 @@ fun EditScreen(a: MainActivity, id: String) {
                     }
                 }
                 OutlinedTextField(kwText, { kwText = it }, Modifier.fillMaxWidth(), label = { Text("רק אירועים שהשם שלהם כולל") },
-                    supportingText = { Text("מופרד בפסיקים. ריק = כל אירוע") })
-                if (kwText.isBlank()) Text("⚠️ בלי מילים, כל אירוע ביומן יפעיל את המצב הזה", color = Warn, fontSize = 13.sp)
+                    supportingText = { Text("מופרד בפסיקים, למשל: הדרכה, ועדה") })
+                if (kwText.isBlank()) Text("⚠️ בלי מילים היומן לא משמש להפעלה", color = Warn, fontSize = 13.sp)
                 SwitchRow("רק אירועים שמסומנים 'עסוק'", m.busyOnly) { m = m.copy(busyOnly = it) }
             }
         }
@@ -386,7 +425,7 @@ fun EditScreen(a: MainActivity, id: String) {
                         label = { Text(if (o == 0) "בלי הגבלה" else durText(o)) })
                 }
             }
-            SwitchRow("להפסיק כשהשעון המעורר מצלצל", m.endOnAlarm, "מתאים לשינה – גם אם השעה המתוכננת עוד לא הגיעה") { m = m.copy(endOnAlarm = it) }
+            if (m.auto) SwitchRow("להפסיק כשהשעון המעורר מצלצל", m.endOnAlarm, "מתאים לשינה – גם אם השעה המתוכננת עוד לא הגיעה") { m = m.copy(endOnAlarm = it) }
         }
 
         Section("👨‍👧 הילדים והאנשים שלי", "מי שב'תמיד עוברים' בהגדרות" + (if (always.isEmpty()) " (עוד לא הוגדרו)" else ": " + always.joinToString(", ") { it.name }) + ", ועוד מי שתוסיף כאן") {
@@ -436,7 +475,7 @@ fun EditScreen(a: MainActivity, id: String) {
             Slider(value = m.priority.toFloat(), onValueChange = { m = m.copy(priority = it.toInt()) }, valueRange = 1f..5f, steps = 3)
             Text("משך ברירת מחדל בהפעלה מהירה:", fontSize = 13.sp, color = Muted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(15, 30, 50, 60, 90, 120, 240, 480).forEach { o ->
+                listOf(0, 15, 30, 50, 60, 90, 120, 240, 480).forEach { o ->
                     FilterChip(selected = m.quickMinutes == o, onClick = { m = m.copy(quickMinutes = o) }, label = { Text(durText(o)) })
                 }
             }

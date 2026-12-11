@@ -88,10 +88,10 @@ object Notif {
             b.setContentTitle("${a.mode.emoji} ${a.mode.name} – לא הופעל")
                 .setContentText("צריך לאשר לאפליקציה גישה ל'נא לא להפריע'")
         } else {
-            b.setContentTitle("${a.mode.emoji} ${a.mode.name} · עד ${hhmm(a.end)}")
+            b.setContentTitle("${a.mode.emoji} ${a.mode.name} · " + if (a.open) "עד שתכבה" else "עד ${hhmm(a.end)}")
                 .setContentText(a.source)
                 .addAction(Notification.Action.Builder(null as Icon?, "סיים עכשיו", action(c, ActionReceiver.END, 1)).build())
-                .addAction(Notification.Action.Builder(null as Icon?, "עוד 15 דק'", action(c, ActionReceiver.PLUS, 2)).build())
+            if (!a.open) b.addAction(Notification.Action.Builder(null as Icon?, "עוד 15 דק'", action(c, ActionReceiver.PLUS, 2)).build())
         }
         try { nm(c).notify(STATUS_ID, b.build()) } catch (_: Throwable) {}
     }
@@ -325,7 +325,7 @@ class QuickTile : TileService() {
         if (Store.prefs(this).getString("sessMode", null) != null) Engine.endNow(this)
         else {
             val m = Store.mode(this, Store.quickMode(this)) ?: Store.modes(this).firstOrNull() ?: return
-            Engine.startManual(this, m.id, m.quickMinutes)
+            Engine.toggle(this, m)
         }
         render()
     }
@@ -337,12 +337,12 @@ class QuickTile : TileService() {
         if (m != null) {
             t.state = Tile.STATE_ACTIVE
             t.label = "${m.emoji} ${m.name}"
-            if (Build.VERSION.SDK_INT >= 29) t.subtitle = "עד " + hhmm(p.getLong("sessEnd", 0))
+            if (Build.VERSION.SDK_INT >= 29) t.subtitle = if (p.getBoolean("manualOpen", false) && p.getString("manualId", null) == m.id) "עד שתכבה" else "עד " + hhmm(p.getLong("sessEnd", 0))
         } else {
             val q = Store.mode(this, Store.quickMode(this))
             t.state = Tile.STATE_INACTIVE
             t.label = "פסק זמן"
-            if (Build.VERSION.SDK_INT >= 29) t.subtitle = q?.let { "${it.name} · ${it.quickMinutes} דק'" } ?: ""
+            if (Build.VERSION.SDK_INT >= 29) t.subtitle = q?.let { if (it.quickMinutes == 0) it.name else "${it.name} · ${it.quickMinutes} דק'" } ?: ""
         }
         t.updateTile()
     }
